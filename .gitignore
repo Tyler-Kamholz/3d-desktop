@@ -1,0 +1,5 @@
+build/
+__pycache__/
+*.pyc
+extracted/
+boot9.bin

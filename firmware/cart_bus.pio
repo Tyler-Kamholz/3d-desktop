@@ -1,0 +1,40 @@
+; Slot-1 parallel bus driver for 3DS/DS gamecards.
+;
+; Two programs share one state machine. The C driver swaps between them with
+; pio_sm_init() whenever the bus direction changes, so no instruction can ever
+; produce a clock pulse that the C code did not ask for. (The single-program
+; version in the original design fell through from write_byte into read_byte and
+; emitted two CLK pulses per byte.)
+;
+; CLK idles HIGH, as the console does ("Hold CLK High during gaps", GBATEK
+; ROMCTRL bit 28). Every bus clock is 5 PIO cycles in both programs, so the
+; driver sets the PIO clock divider to sys_clk / (5 * bus_hz).
+;
+; Side-set is mandatory (not "opt"): a stalled instruction still drives its
+; side-set value, so every instruction that can block (pull) states CLK=1 and
+; the bus parks with CLK high while it waits for the CPU.
+
+.program cart_tx
+.side_set 1
+; Command bytes: CPU pushes one byte per FIFO word (low 8 bits, OSR shifts right).
+.wrap_target
+    pull block      side 1      ; idle, CLK high, until the CPU supplies a byte
+    out pins, 8     side 0 [1]  ; present byte on DAT0-7, CLK falls
+    nop             side 1 [1]  ; CLK rises: cartridge latches the byte
+.wrap
+
+.program cart_rx
+.side_set 1
+; Data bytes: CPU pushes (count - 1), then pops count bytes (low 8 bits).
+; Sampling happens at the end of the LOW phase. That is correct whether the
+; card updates DAT on the falling edge or on the previous rising edge; the two
+; cases differ only by a one-byte offset, and CTR-mode status polling
+; (wait for 0x01) re-aligns on its own.
+.wrap_target
+    pull block      side 1      ; idle, CLK high, until the CPU asks for bytes
+    mov x, osr      side 1
+rx_loop:
+    nop             side 0 [1]  ; CLK low: cartridge drives the next byte
+    in pins, 8      side 0      ; sample DAT0-7 (autopush every 8 bits)
+    jmp x-- rx_loop side 1 [1]  ; CLK high
+.wrap
